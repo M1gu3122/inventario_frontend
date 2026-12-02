@@ -1,6 +1,9 @@
 <script>
   import { getContext, onMount } from 'svelte';
   import { goto } from '$app/navigation';
+  import Catalogo from '#lib/components/Catalogo.svelte';
+  import Header from '#lib/components/Header.svelte';
+  import TablaCatalogo from '#lib/components/TablaCatalogo.svelte';
   import {
     obtenerPlantilla,
     validarImportacion,
@@ -254,18 +257,36 @@
 </script>
 
 <svelte:head><title>Importación CSV | Inventario TI</title></svelte:head>
-<section class="pagina-catalogo">
-  <h1>Importación CSV</h1>
-  <p class="descripcion">Descarga la plantilla, asigna las columnas y valida el archivo antes de importar.</p>
+<Catalogo>
+<div class="importacion">
+  <Header titulo="Importación CSV" subtitulo="Descarga la plantilla, asigna las columnas y valida el archivo antes de importar." />
   {#if $sesion.estado === 'cargando'}
-    <p role="status">Recuperando sesión...</p>
+    <p class="carga" role="status">Recuperando sesión...</p>
   {:else if $sesion.estado === 'error'}
     <p role="alert" class="error">{$sesion.error}</p>
   {:else if $sesion.usuario}
-    <button type="button" disabled={ocupada} on:click={plantilla}>Descargar plantilla CSV</button>
+    <div class="barra-superior-importacion">
+      <button type="button" class="secundario" disabled={ocupada} on:click={plantilla}>Descargar plantilla CSV</button>
+    </div>
     {#if !encargado}
-      <p role="alert">La importación requiere el rol encargado. Puedes descargar la plantilla.</p>
+      <p class="error" role="alert">La importación requiere el rol encargado. Puedes descargar la plantilla.</p>
     {:else}
+      {@const validacionBloqueada = Boolean(vista) && (vista.filas_invalidas > 0 || vista.filas_omitir > 0 || !vista.total_filas)}
+      <ol class="pasos-importacion" aria-label="Etapas de importación">
+        <li class:activo={!vista} class:completado={Boolean(vista)}>
+          <span class="paso-numero">1</span>
+          <div><strong>Selección y mapeo</strong><small>Archivo, formato y columnas</small></div>
+        </li>
+        <li class:activo={Boolean(vista) && !lista && !validacionBloqueada} class:bloqueado={validacionBloqueada} class:completado={Boolean(vista && lista)}>
+          <span class="paso-numero">2</span>
+          <div><strong>Validación previa</strong><small>{validacionBloqueada ? 'Bloqueada por errores en filas' : 'Revisión por fila sin cambios'}</small></div>
+        </li>
+        <li class:activo={Boolean(lista)}>
+          <span class="paso-numero">3</span>
+          <div><strong>Confirmación</strong><small>Importación definitiva</small></div>
+        </li>
+      </ol>
+
       <form class="editor" on:submit|preventDefault={validar}>
         <h2>1. Selección y mapeo</h2>
         <p class="ayuda">Asigna cada campo al encabezado que le corresponde. Los encabezados sin asignación se conservan como atributos dinámicos.</p>
@@ -294,7 +315,7 @@
           </div>
 
           {#if leyendoEncabezados}
-            <p role="status">Leyendo encabezados del archivo...</p>
+            <p class="carga" role="status">Leyendo encabezados del archivo...</p>
           {/if}
           {#if errorEncabezados}
             <p class="error" role="alert">{errorEncabezados}</p>
@@ -321,7 +342,7 @@
                   <div class="fila-mapeo">
                     <label for={`mapeo-${campo.clave}`}>
                       {campo.etiqueta}
-                      <span>{campo.requerido ? 'Obligatorio' : 'Opcional'}</span>
+                      <span class="requisito" class:obligatorio={campo.requerido}>{campo.requerido ? 'Obligatorio' : 'Opcional'}</span>
                     </label>
                     <select
                       id={`mapeo-${campo.clave}`}
@@ -343,59 +364,150 @@
           </button>
         </fieldset>
       </form>
-      {#if ocupada}<p role="status">Procesando archivo...</p>{/if}
+      {#if ocupada}<p class="carga" role="status">Procesando archivo...</p>{/if}
       {#if vista}
-        <section class="editor">
+        <section class="editor vista-previa">
           <h2>Vista previa</h2>
-          <p role="status">{vista.total_filas} filas | {vista.filas_validas} válidas | {vista.filas_invalidas} inválidas | {vista.filas_crear} a crear | {vista.filas_actualizar} a actualizar | {vista.filas_omitir} a omitir</p>
+          <p class="resumen-validacion" role="status">{vista.total_filas} filas | {vista.filas_validas} válidas | {vista.filas_invalidas} inválidas | {vista.filas_crear} a crear | {vista.filas_actualizar} a actualizar | {vista.filas_omitir} a omitir</p>
           {#if vista.filas_invalidas || vista.filas_omitir || !vista.total_filas}
             <p class="error" role="alert">Corrige el archivo y vuelve a validar. No se puede importar.</p>
           {/if}
-          <!-- svelte-ignore a11y_no_noninteractive_tabindex (La tabla desborda en móvil; la región necesita foco para desplazarse con teclado.) -->
-          <div class="tabla" tabindex="0" role="region" aria-label="Validación por fila">
-            <table>
-              <thead><tr><th>Fila</th><th>Acción</th><th>Datos</th><th>Validación</th></tr></thead>
-              <tbody>
-                {#each vista.detalles as fila (fila.numero_fila)}
-                  <tr>
-                    <td>{fila.numero_fila}</td>
-                    <td>{fila.accion}</td>
-                    <td><pre>{JSON.stringify(fila.datos, null, 2)}</pre></td>
-                    <td>{fila.valida ? 'Válida' : 'Inválida'}{#each fila.errores || [] as motivo}<p>{motivo}</p>{/each}</td>
-                  </tr>
-                {/each}
-              </tbody>
-            </table>
-          </div>
+          <TablaCatalogo etiqueta="Validación por fila" ayudaId="ayuda-tabla-importacion">
+            <thead><tr><th scope="col">Fila</th><th scope="col">Acción</th><th scope="col">Datos</th><th scope="col">Validación</th></tr></thead>
+            <tbody>
+              {#each vista.detalles as fila (fila.numero_fila)}
+                <tr class:fila-invalida={!fila.valida}>
+                  <td>{fila.numero_fila}</td>
+                  <td><span class="accion-csv">{fila.accion}</span></td>
+                  <td><pre>{JSON.stringify(fila.datos, null, 2)}</pre></td>
+                  <td>
+                    <span class="estado" class:estado-invalida={!fila.valida}>{fila.valida ? 'Válida' : 'Inválida'}</span>
+                    {#each fila.errores || [] as motivo}<p class="motivo-fila">{motivo}</p>{/each}
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </TablaCatalogo>
           {#if vista.filas_actualizar > 0}
-            <p class="error">Advertencia: se reemplazarán datos de {vista.filas_actualizar} activos existentes. Esta operación modifica el inventario.</p>
-            <label class="confirmacion"><input type="checkbox" bind:checked={sobrescribir} disabled={ocupada} /> Confirmo sobrescribir los activos existentes</label>
+            <div class="aviso-sobrescritura" role="region" aria-label="Advertencia de sobrescritura">
+              <p class="error">Advertencia: se reemplazarán datos de {vista.filas_actualizar} activos existentes. Esta operación modifica el inventario.</p>
+              <label class="confirmacion"><input type="checkbox" bind:checked={sobrescribir} disabled={ocupada} /> Confirmo sobrescribir los activos existentes</label>
+            </div>
           {/if}
-          <button type="button" disabled={!lista || ocupada} on:click={importar}>3. Importar definitivamente</button>
+          <div class="acciones-finales">
+            <button type="button" disabled={!lista || ocupada} on:click={importar}>3. Importar definitivamente</button>
+          </div>
         </section>
       {/if}
     {/if}
   {/if}
   {#if error}<p role="alert" class="error">{error}</p>{/if}
   {#if mensaje}<p role="status" class="exito">{mensaje}</p>{/if}
-</section>
+</div>
+</Catalogo>
 
 <style>
-  fieldset { border: 0; padding: 0; min-width: 0; }
-  pre { max-width: 36ch; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .confirmacion { display: flex; align-items: center; gap: 12px; margin: 20px 0; }
-  .confirmacion input { width: 24px; flex: 0 0 24px; }
-  .mapeo { margin: 12px 0 24px; border-top: 1px solid #d5dfe2; }
-  .mapeo-cabecera { display: flex; justify-content: space-between; align-items: end; gap: 16px; padding: 20px 0 8px; }
-  .mapeo-cabecera h3 { margin: 0; color: #1c3035; font-size: 17px; font-weight: 650; }
-  .mapeo-cabecera .ayuda { margin: 6px 0 0; }
-  .lista-mapeo { border-bottom: 1px solid #d5dfe2; margin-bottom: 20px; }
-  .fila-mapeo { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); align-items: center; gap: 18px; padding: 10px 0; border-bottom: 1px solid #e5ebed; }
+  .importacion { min-width: 0; }
+  .barra-superior-importacion { margin-bottom: 12px; }
+  .pasos-importacion {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+    list-style: none;
+    padding: 0;
+    margin: 0 0 12px;
+  }
+  .pasos-importacion li {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+    padding: 9px 10px;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    background: var(--panel);
+    color: var(--muted);
+  }
+  .pasos-importacion li.activo {
+    border-color: color-mix(in srgb, var(--accent) 60%, var(--line));
+    background: color-mix(in srgb, var(--accent) 7%, var(--panel));
+    color: var(--ink);
+  }
+  .pasos-importacion li.completado {
+    border-color: color-mix(in srgb, var(--ok) 45%, var(--line));
+    background: color-mix(in srgb, var(--ok) 7%, var(--panel));
+    color: var(--ink);
+  }
+  .pasos-importacion li.bloqueado {
+    border-color: color-mix(in srgb, var(--bad) 45%, var(--line));
+    background: color-mix(in srgb, var(--bad) 8%, var(--panel));
+    color: var(--ink);
+  }
+  .paso-numero {
+    display: grid;
+    place-items: center;
+    width: 23px;
+    height: 23px;
+    flex: 0 0 23px;
+    border-radius: 50%;
+    background: var(--raised);
+    border: 1px solid var(--line-2);
+    color: var(--muted);
+    font: 500 10px var(--mono);
+  }
+  .pasos-importacion li.activo .paso-numero { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+  .pasos-importacion li.completado .paso-numero { background: var(--ok); border-color: var(--ok); color: var(--accent-ink); }
+  .pasos-importacion li.bloqueado .paso-numero { background: var(--bad); border-color: var(--bad); color: var(--accent-ink); }
+  .pasos-importacion strong { display: block; color: inherit; font: 600 11px/1.3 var(--body); }
+  .pasos-importacion small { display: block; margin-top: 2px; color: var(--dim-text); font-size: 10px; line-height: 1.3; }
+  .importacion :global(.editor) {
+    min-width: 0;
+    margin-top: 0;
+    padding: 14px;
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    background: var(--panel);
+  }
+  .importacion :global(.editor h2) { margin: 0 0 6px; color: var(--ink); font: 600 15px/1.3 var(--display); }
+  .importacion :global(.editor .ayuda) { margin: 0 0 12px; color: var(--muted); font-size: 11px; }
+  .importacion :global(.campos) { gap: 10px; margin-bottom: 12px; }
+  .importacion :global(.campos > div) { min-width: 0; }
+  .importacion :global(label) { color: var(--muted); font-size: 11px; }
+  .importacion :global(input[type='file']) { max-width: 100%; min-height: 40px; padding: 7px; font-size: 11px; }
+  .importacion :global(input[type='checkbox']) { accent-color: var(--accent); }
+  fieldset { min-width: 0; padding: 0; border: 0; }
+  pre { max-width: 36ch; margin: 0; color: var(--muted); font: 400 10px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .mapeo { min-width: 0; margin: 12px 0 14px; border-top: 1px solid var(--line); }
+  .mapeo-cabecera { display: flex; justify-content: space-between; align-items: end; gap: 12px; padding: 12px 0 8px; }
+  .mapeo-cabecera h3 { margin: 0; color: var(--ink); font: 600 13px/1.3 var(--display); }
+  .mapeo-cabecera .ayuda { margin: 4px 0 0; }
+  .lista-mapeo { margin-bottom: 14px; border-bottom: 1px solid var(--line); }
+  .fila-mapeo { display: grid; grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); align-items: center; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
   .fila-mapeo:last-child { border-bottom: 0; }
-  .fila-mapeo label { margin: 0; }
-  .fila-mapeo label span { display: block; margin-top: 3px; color: #52666d; font-size: 12px; font-weight: 400; }
+  .fila-mapeo label { min-width: 0; margin: 0; color: var(--ink); font-size: 11px; }
+  .requisito { display: inline-block; margin-left: 5px; padding: 2px 5px; border: 1px solid var(--line-2); border-radius: 3px; color: var(--dim-text); background: var(--raised); font: 400 9px var(--mono); }
+  .requisito.obligatorio { border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); color: var(--warn); background: color-mix(in srgb, var(--warn) 9%, var(--panel)); }
+  .resumen-validacion { margin: 0 0 12px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 4px; color: var(--ink); background: var(--raised); font: 500 11px/1.5 var(--mono); font-variant-numeric: tabular-nums; }
+  .accion-csv { color: var(--ink); font-size: 11px; font-weight: 600; text-transform: capitalize; }
+  span.estado.estado-invalida { color: var(--bad); background: color-mix(in srgb, var(--bad) 12%, var(--panel)); }
+  .fila-invalida { background: color-mix(in srgb, var(--bad) 6%, var(--panel)); }
+  .motivo-fila { margin: 6px 0 0; color: var(--bad); font-size: 11px; overflow-wrap: anywhere; }
+  .aviso-sobrescritura { margin-top: 12px; padding: 10px; border: 1px solid color-mix(in srgb, var(--warn) 48%, var(--line)); border-radius: 4px; background: color-mix(in srgb, var(--warn) 7%, var(--panel)); }
+  .aviso-sobrescritura .error { margin: 0; padding: 0; border: 0; color: var(--warn); background: transparent; }
+  .confirmacion { display: flex; align-items: center; gap: 9px; min-height: 40px; margin: 8px 0 0; color: var(--ink); font-size: 11px; cursor: pointer; }
+  .confirmacion input { width: 18px; height: 18px; min-height: 18px; flex: 0 0 18px; }
+  .acciones-finales { margin-top: 12px; }
+  .importacion :global(.tabla) { min-width: 0; }
+  .importacion :global(.tabla table) { min-width: 38rem; }
+  @media (max-width: 780px) {
+    .pasos-importacion { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+    .pasos-importacion li { padding: 7px 9px; }
+    .pasos-importacion small { margin-top: 1px; }
+  }
   @media (max-width: 600px) {
-    .fila-mapeo { grid-template-columns: minmax(0, 1fr); gap: 8px; }
-    .mapeo-cabecera { align-items: start; }
+    .fila-mapeo { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+    .mapeo-cabecera { align-items: flex-start; }
+    .importacion :global(.editor) { padding: 12px; }
+    .resumen-validacion { overflow-wrap: anywhere; }
   }
 </style>

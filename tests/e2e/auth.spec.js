@@ -8,7 +8,7 @@ test('login real, recarga de sesion y logout', async ({ page }) => {
   const login = page.waitForResponse((r) => r.url().endsWith('/api/v1/auth/login') && r.request().method() === 'POST');
   await page.getByRole('button', { name: 'Iniciar sesión', exact: true }).click();
   const tokenLogin = (await (await login).json()).access_token;
-  await expect(page.getByRole('heading', { name: 'Tu espacio de inventario' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Panel', exact: true })).toBeVisible();
   const cookieInicial = (await page.context().cookies()).find((c) => c.name === 'refresh_token');
   expect(cookieInicial?.httpOnly).toBe(true);
   expect(cookieInicial?.path).toBe('/api/v1/auth');
@@ -16,7 +16,7 @@ test('login real, recarga de sesion y logout', async ({ page }) => {
   const refresh = page.waitForResponse((r) => r.url().endsWith('/api/v1/auth/refresh') && r.request().method() === 'POST');
   await page.reload();
   const tokenRenovado = (await (await refresh).json()).access_token;
-  await expect(page.getByRole('heading', { name: 'Tu espacio de inventario' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Panel', exact: true })).toBeVisible();
   const cookieRenovada = (await page.context().cookies()).find((c) => c.name === 'refresh_token');
   expect(Boolean(cookieRenovada && cookieInicial && cookieRenovada.value !== cookieInicial.value)).toBe(true);
   const almacenamiento = await page.evaluate((tokens) => {

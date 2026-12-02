@@ -7,7 +7,18 @@ async function entrar(page, correo) {
   await page.getByLabel('Correo electrónico', { exact: true }).fill(correo);
   await page.getByLabel('Contraseña', { exact: true }).fill(process.env.E2E_PASSWORD);
   await page.getByRole('button', { name: 'Iniciar sesión', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Tu espacio de inventario' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Panel', exact: true })).toBeVisible();
+}
+
+async function navegacionPrincipal(page) {
+  const menu = page.getByRole('button', { name: 'Menú de navegación', exact: true });
+  if (await menu.isVisible()) await menu.click();
+  return page.getByRole('navigation', { name: 'Navegación principal' });
+}
+
+async function abrirModulo(page, nombre) {
+  const navegacion = await navegacionPrincipal(page);
+  await navegacion.getByRole('link', { name: nombre, exact: true }).click();
 }
 
 async function guardar(page, recurso, boton, metodo = 'POST') {
@@ -26,7 +37,8 @@ test('administrador crea jerarquía, empleado y categoría y conserva datos al e
   const empleado = `Empleado E2E ${codigo}`;
   const categoria = `Categoría E2E ${codigo}`;
   await entrar(page, 'admin@inventario.local');
-  await page.getByRole('link', { name: 'Ubicaciones', exact: true }).click();
+  await abrirModulo(page, 'Ubicaciones');
+  await page.getByRole('button', { name: 'Nueva sede', exact: true }).click();
   await page.getByLabel('Código', { exact: true }).fill(codigo);
   await page.getByLabel('Nombre', { exact: true }).fill(sede);
   await page.getByLabel('Dirección (opcional)').fill('Dirección de prueba');
@@ -34,6 +46,7 @@ test('administrador crea jerarquía, empleado y categoría y conserva datos al e
   await expect(page.getByRole('row').filter({ hasText: sede })).toBeVisible();
 
   await page.getByRole('button', { name: 'Áreas', exact: true }).click();
+  await page.getByRole('button', { name: 'Nueva área', exact: true }).click();
   await page.getByLabel('Código', { exact: true }).fill(codigo);
   await page.getByLabel('Nombre', { exact: true }).fill(area);
   await page.getByLabel('Sede', { exact: true }).selectOption(sedeApi.id);
@@ -41,13 +54,15 @@ test('administrador crea jerarquía, empleado y categoría y conserva datos al e
   await expect(page.getByRole('row').filter({ hasText: area })).toBeVisible();
 
   await page.getByRole('button', { name: 'Ubicaciones', exact: true }).click();
+  await page.getByRole('button', { name: 'Nueva ubicación', exact: true }).click();
   await page.getByLabel('Código', { exact: true }).fill(codigo);
   await page.getByLabel('Nombre', { exact: true }).fill(ubicacion);
   await page.getByLabel('Área', { exact: true }).selectOption(areaApi.id);
   const ubicacionApi = await guardar(page, 'ubicaciones', 'Guardar registro');
   await expect(page.getByRole('row').filter({ hasText: ubicacion })).toBeVisible();
 
-  await page.getByRole('link', { name: 'Empleados', exact: true }).click();
+  await abrirModulo(page, 'Empleados');
+  await page.getByRole('button', { name: 'Nuevo empleado', exact: true }).click();
   await page.getByLabel('Nombre completo', { exact: true }).fill(empleado);
   await page.getByLabel('Documento', { exact: true }).fill(codigo);
   await page.getByLabel('Ubicación', { exact: true }).selectOption(ubicacionApi.id);
@@ -56,12 +71,14 @@ test('administrador crea jerarquía, empleado y categoría y conserva datos al e
   expect(empleadoApi.correo).toBeNull();
   await expect(page.getByRole('row').filter({ hasText: empleado })).toBeVisible();
   await page.getByRole('button', { name: `Editar ${empleado}`, exact: true }).click();
-  await expect(page.getByLabel('Cargo', { exact: true })).toHaveValue('Soporte de prueba');
-  await page.getByLabel('Cargo', { exact: true }).fill('Cargo actualizado');
+  const editorEmpleado = page.getByRole('dialog', { name: 'Editar empleado' });
+  await expect(editorEmpleado.getByLabel('Cargo', { exact: true })).toHaveValue('Soporte de prueba');
+  await editorEmpleado.getByLabel('Cargo', { exact: true }).fill('Cargo actualizado');
   await guardar(page, 'empleados', 'Guardar empleado', 'PUT');
   await expect(page.getByRole('row').filter({ hasText: empleado })).toContainText('Cargo actualizado');
 
-  await page.getByRole('link', { name: 'Categorías', exact: true }).click();
+  await abrirModulo(page, 'Categorías');
+  await page.getByRole('button', { name: 'Nueva categoría', exact: true }).click();
   await page.getByLabel('Código de categoría', { exact: true }).fill(codigo);
   await page.getByLabel('Nombre', { exact: true }).fill(categoria);
   await page.getByRole('button', { name: 'Añadir campo', exact: true }).click();
@@ -79,7 +96,8 @@ test('administrador crea y desactiva un usuario con roles acumulados', async ({ 
   const identificador = randomUUID();
   const nombre = `Usuario E2E ${identificador}`;
   await entrar(page, 'admin@inventario.local');
-  await page.getByRole('link', { name: 'Usuarios', exact: true }).click();
+  await abrirModulo(page, 'Usuarios');
+  await page.getByRole('button', { name: 'Nuevo usuario', exact: true }).click();
   await page.getByLabel('Nombre completo', { exact: true }).fill(nombre);
   await page.getByLabel('Correo de acceso', { exact: true }).fill(`e2e-${identificador}@example.com`);
   await page.getByLabel('Contraseña inicial', { exact: true }).fill(randomUUID());
@@ -89,8 +107,9 @@ test('administrador crea y desactiva un usuario con roles acumulados', async ({ 
   expect(creado.roles).toEqual(['tecnico', 'auditor']);
   expect(creado).not.toHaveProperty('password');
   await page.getByRole('button', { name: `Editar ${nombre}`, exact: true }).click();
-  await expect(page.getByLabel('Correo de acceso', { exact: true })).toHaveValue(creado.correo);
-  await page.getByLabel('Estado de la cuenta', { exact: true }).selectOption({ label: 'Inactivo' });
+  const editorUsuario = page.getByRole('dialog', { name: 'Editar usuario' });
+  await expect(editorUsuario.getByLabel('Correo de acceso', { exact: true })).toHaveValue(creado.correo);
+  await editorUsuario.getByLabel('Estado de la cuenta', { exact: true }).selectOption({ label: 'Inactivo' });
   const actualizado = await guardar(page, 'usuarios', 'Guardar usuario', 'PUT');
   expect(actualizado.activo).toBe(false);
   await expect(page.getByRole('row').filter({ hasText: nombre })).toContainText('Inactivo');
@@ -98,7 +117,9 @@ test('administrador crea y desactiva un usuario con roles acumulados', async ({ 
 
 test('auditor consulta catálogos y no tiene controles de administración', async ({ page }) => {
   await entrar(page, 'auditor@inventario.local');
-  await expect(page.getByRole('link', { name: 'Usuarios', exact: true })).toHaveCount(0);
+  const navegacion = await navegacionPrincipal(page);
+  await expect(navegacion.getByRole('link', { name: 'Usuarios', exact: true })).toHaveCount(0);
+  if (await page.getByRole('dialog', { name: 'Menú de navegación' }).isVisible()) await page.keyboard.press('Escape');
   for (const ruta of ['/ubicaciones', '/empleados', '/categorias']) {
     await page.goto(ruta);
     await expect(page.getByRole('button', { name: 'Consultar', exact: true })).toBeEnabled();

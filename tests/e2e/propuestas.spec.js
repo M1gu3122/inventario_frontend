@@ -1,11 +1,12 @@
 import { expect, test } from '@playwright/test';
 
 async function preparar(page, rol = 'encargado') {
+  const origenE2E = new URL(process.env.E2E_BASE_URL || 'http://localhost:5173').origin;
   const llamadas = [];
   const categoria = { id: 'cat-1', codigo: 'CMP', nombre: 'Computadoras', activa: true, esquema_campos: { ram: { tipo: 'numero', requerido: true }, portable: { tipo: 'booleano', requerido: false }, garantia: { tipo: 'fecha', requerido: false }, nota: { tipo: 'texto', requerido: false } } };
   const base = (id) => ({ id, estado: 'pendiente', origen: 'manual', documento: null, confianzas_campos: {}, categoria_id: 'cat-1', datos: { ubicacion_id: 'ubi-1', marca: 'Dell', modelo: 'Latitude', serial: null, codigo_interno: null, codigo_externo: null, proveedor: null, numero_factura: null, valor_compra: null, fecha_adquisicion: null, observaciones: null, atributos: { ram: 16, portable: false, legado: { conservar: true } } }, revision_campos: {}, creado_por: 'autor', creado_en: '2026-11-22T12:00:00Z', actualizado_en: '2026-11-22T12:00:00Z' });
   const estado = { propuestas: [base('p-1'), { ...base('p-2'), estado: 'en_revision' }], falloLote: false, falloLista: false, falloGuardar: false, falloRefresco: false, candidatos: false };
-  const cumplir = (route, status, body) => route.fulfill({ status, contentType: 'application/json', headers: { 'access-control-allow-origin': 'http://localhost:5173', 'access-control-allow-credentials': 'true', 'access-control-allow-methods': 'GET, POST, PUT, OPTIONS', 'access-control-allow-headers': 'Authorization, Content-Type' }, body: JSON.stringify(body) });
+  const cumplir = (route, status, body) => route.fulfill({ status, contentType: 'application/json', headers: { 'access-control-allow-origin': origenE2E, 'access-control-allow-credentials': 'true', 'access-control-allow-methods': 'GET, POST, PUT, OPTIONS', 'access-control-allow-headers': 'Authorization, Content-Type' }, body: JSON.stringify(body) });
   await page.route('**/api/v1/**', async (route) => {
     const solicitud = route.request();
     const url = new URL(solicitud.url());
@@ -67,14 +68,17 @@ async function preparar(page, rol = 'encargado') {
 }
 
 async function abrirPrimera(page) {
-  await page.getByRole('button', { name: 'Ver propuesta p-1', exact: true }).click();
+  await page.getByRole('button', { name: 'Ver detalle de la propuesta p-1', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Detalle de propuesta' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Editar borrador' })).toBeEnabled();
 }
 
-test('borrador incompleto, atributos, revisión crítica explícita e invalidación del valor editado', async ({ page }) => {
+test('borrador incompleto, atributos, revisión crítica explícita e invalidación del valor editado', async ({ page, isMobile }) => {
   const { llamadas } = await preparar(page);
-  await expect(page.getByRole('link', { name: 'Propuestas', exact: true })).toHaveAttribute('aria-current', 'page');
+  if (isMobile) await page.getByRole('button', { name: 'Menú de navegación' }).click();
+  const navegacion = page.getByRole('navigation', { name: 'Navegación principal' });
+  await expect(navegacion.getByRole('link', { name: 'Propuestas', exact: true })).toHaveAttribute('aria-current', 'page');
+  if (isMobile) await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Nuevo borrador' }).click();
   await page.getByRole('button', { name: 'Guardar borrador' }).click();
   await expect(page.getByRole('status').filter({ hasText: 'Borrador guardado' })).toBeVisible();
@@ -174,7 +178,7 @@ test('distingue error de consulta, vacío, filtro y paginación', async ({ page 
   await page.getByLabel('Estado', { exact: true }).selectOption('');
   await page.getByRole('button', { name: 'Consultar', exact: true }).click();
   await page.getByRole('button', { name: 'Siguiente', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Ver propuesta p-21', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Ver detalle de la propuesta p-21', exact: true })).toBeVisible();
   expect(llamadas.some((c) => c.consulta.includes('offset=20'))).toBeTruthy();
 });
 
@@ -237,13 +241,19 @@ test('encargado revisa confianza OCR y puede consultar el documento origen', asy
   };
   estado.propuestas.push(fuente);
   await page.reload();
-  await page.getByRole('button', { name: 'Ver propuesta ocr-p1' }).click();
+  const bandeja = page.getByRole('region', { name: 'Bandeja de propuestas' });
+  await expect(bandeja.getByText('OCR', { exact: true })).toBeVisible();
+  await expect(bandeja.getByText('Captura manual', { exact: true }).first()).toBeVisible();
+  await page.getByRole('button', { name: 'Ver detalle de la propuesta ocr-p1', exact: true }).click();
   await expect(page.getByText(/Propuesta extra.*da por OCR/)).toBeVisible();
   await expect(page.getByRole('link', { name: 'Abrir factura.pdf en SharePoint' })).toHaveAttribute('href', fuente.documento.enlace);
   await expect(page.getByRole('heading', { name: 'Confianza por campo' })).toBeVisible();
   await expect(page.getByText('72%', { exact: true })).toBeVisible();
   await expect(page.getByText('Debajo del umbral; verifica con cuidado')).toBeVisible();
   await expect(page.getByText('Sobre el umbral; requiere revisión humana')).toBeVisible();
+  const revision = page.getByRole('form', { name: 'Revisión de campos' });
+  await expect(revision.getByText('Sin valor', { exact: true }).first()).toBeVisible();
+  await expect(revision.getByRole('checkbox', { name: 'Número de factura · revisión crítica' })).toBeEnabled();
   await expect(page.getByRole('button', { name: /Registrar/ })).toBeDisabled();
 });
 
