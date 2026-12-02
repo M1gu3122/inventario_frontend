@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+const origenApi = new URL(process.env.E2E_BASE_URL || 'http://localhost:5173').origin;
 
 test('encargado registra y edita activos sin mutar categoría ni estado', async ({ page }) => {
   let activo = null;
@@ -35,7 +36,7 @@ test('encargado registra y edita activos sin mutar categoría ni estado', async 
   });
   const cumplir = (route, status, body) => {
     const headers = {
-      'access-control-allow-origin': 'http://localhost:5173',
+      'access-control-allow-origin': origenApi,
       'access-control-allow-credentials': 'true',
       'access-control-allow-methods': 'GET, POST, PUT, OPTIONS',
       'access-control-allow-headers': 'Authorization, Content-Type'
@@ -145,7 +146,7 @@ test('administrador consulta activos sin controles de escritura', async ({ page 
     status,
     contentType: 'application/json',
     headers: {
-      'access-control-allow-origin': 'http://localhost:5173',
+      'access-control-allow-origin': origenApi,
       'access-control-allow-credentials': 'true',
       'access-control-allow-methods': 'GET, POST, PUT, OPTIONS',
       'access-control-allow-headers': 'Authorization, Content-Type'
@@ -159,7 +160,7 @@ test('administrador consulta activos sin controles de escritura', async ({ page 
     if (request.method() === 'OPTIONS') return route.fulfill({
       status: 204,
       headers: {
-        'access-control-allow-origin': 'http://localhost:5173',
+        'access-control-allow-origin': origenApi,
         'access-control-allow-credentials': 'true',
         'access-control-allow-methods': 'GET, POST, PUT, OPTIONS',
         'access-control-allow-headers': 'Authorization, Content-Type'
@@ -205,7 +206,7 @@ async function prepararCiclo(page, rol, conflicto = false) {
   await page.route('**/api/v1/**', async (route) => {
     const request = route.request();
     const url = new URL(request.url());
-    const headers = { 'access-control-allow-origin': 'http://localhost:5173', 'access-control-allow-credentials': 'true', 'access-control-allow-methods': 'GET, POST, PUT, OPTIONS', 'access-control-allow-headers': 'Authorization, Content-Type' };
+    const headers = { 'access-control-allow-origin': origenApi, 'access-control-allow-credentials': 'true', 'access-control-allow-methods': 'GET, POST, PUT, OPTIONS', 'access-control-allow-headers': 'Authorization, Content-Type' };
     const responder = (status, body) => route.fulfill({ status, headers, contentType: 'application/json', body: JSON.stringify(body) });
     if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
     if (url.pathname.endsWith('/auth/refresh')) return responder(200, { access_token: 'b3-token', user: { id: idB3, email: 'b3@inventario.local', roles: [rol] } });
@@ -264,28 +265,137 @@ async function confirmarCiclo(page) {
   await expect(page.getByText('Operaci\u00f3n confirmada por el servidor.')).toBeVisible();
 }
 
+test('Activos conserva los filtros, la paginación y los estados del listado', async ({ page, baseURL }) => {
+  await prepararCiclo(page, 'admin');
+  await expect(page.getByRole('dialog', { name: /Ciclo de vida/ })).toBeVisible();
+  await page.getByRole('button', { name: 'Cerrar detalle del activo' }).click();
+  const serial = 'SERIAL-TECNICO-0123456789-ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  const registros = Array.from({ length: 21 }, (_, indice) => ({
+    id: `activo-listado-${indice}`, codigo_interno: `TI-CMP-${String(indice + 1).padStart(5, '0')}`,
+    categoria_id: idB3, ubicacion_id: idB3, marca: 'Dell', modelo: 'Latitude', serial, estado: 'disponible'
+  }));
+  const consultas = [];
+  let resolver;
+  const espera = new Promise((completar) => { resolver = completar; });
+  let fallar = false;
+
+  await page.route((url) => url.pathname === '/api/v1/activos', async (ruta) => {
+    const headers = {
+      'access-control-allow-origin': new URL(baseURL).origin,
+      'access-control-allow-methods': 'GET, OPTIONS',
+      'access-control-allow-headers': 'Authorization'
+    };
+    if (ruta.request().method() === 'OPTIONS') return ruta.fulfill({ status: 204, headers });
+    const { searchParams } = new URL(ruta.request().url());
+    consultas.push(Object.fromEntries(searchParams));
+    await espera;
+    const offset = Number(searchParams.get('offset'));
+    const items = searchParams.get('estado') === 'de baja' ? [] : registros;
+    if (fallar) return ruta.fulfill({ status: 503, headers, json: { detail: 'No se pudo consultar el listado' } });
+    return ruta.fulfill({ headers, json: { items: items.slice(offset, offset + 20), total: items.length, offset, limit: 20 } });
+  });
+
+  const consulta = page.getByRole('region', { name: 'Consulta de activos', exact: true });
+  const consultar = consulta.getByRole('button', { name: 'Consultar', exact: true });
+  const tabla = consulta.getByRole('region', { name: 'Listado de activos' });
+  await consultar.click();
+  try {
+    await expect(consulta.getByRole('status').filter({ hasText: 'Cargando activos' })).toBeVisible();
+  } finally {
+    resolver();
+  }
+  await expect(consulta.getByText('21 activos · Página 1')).toBeVisible();
+  await expect(tabla.getByText(serial, { exact: true }).first()).toBeVisible();
+  await expect(tabla.getByText('CMP · Computadoras', { exact: true }).first()).toBeVisible();
+  await expect(tabla.getByText('Bogota / TI / Laboratorio', { exact: true }).first()).toBeVisible();
+  await consulta.getByRole('button', { name: 'Siguiente', exact: true }).click();
+  await expect(consulta.getByText('21 activos · Página 2')).toBeVisible();
+  await expect(tabla.getByText('TI-CMP-00021', { exact: true })).toBeVisible();
+  expect(consultas.at(-1)).toEqual({ offset: '20', limit: '20' });
+
+  await consulta.getByLabel('Filtrar categoría').selectOption(idB3);
+  await consulta.getByLabel('Filtrar estado').selectOption('de baja');
+  await consultar.click();
+  await expect(consulta.getByText('No hay activos para esta consulta.')).toBeVisible();
+  expect(consultas.at(-1)).toEqual({ categoria: idB3, estado: 'de baja', offset: '0', limit: '20' });
+  fallar = true;
+  await consultar.click();
+  await expect(consulta.getByRole('alert')).toHaveText('No se pudo consultar el listado');
+  await expect(consulta.getByText('No hay activos para esta consulta.')).toHaveCount(0);
+});
+
+test('las acciones de Activos se ven y reciben foco sin desplazar horizontalmente a 375 px', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 900 });
+  await prepararCiclo(page, 'encargado');
+  await page.getByRole('button', { name: 'Cerrar detalle del activo' }).click();
+  const tabla = page.getByRole('region', { name: 'Listado de activos' });
+  await tabla.evaluate((region) => { region.scrollLeft = 0; });
+  const ciclo = tabla.getByRole('button', { name: 'Ciclo de vida TI-CMP-00042', exact: true });
+  const editar = tabla.getByRole('button', { name: 'Editar TI-CMP-00042', exact: true });
+  const region = await tabla.boundingBox();
+
+  for (const accion of [ciclo, editar]) {
+    const caja = await accion.boundingBox();
+    expect(caja.x).toBeGreaterThanOrEqual(region.x);
+    expect(caja.x + caja.width).toBeLessThanOrEqual(region.x + region.width);
+  }
+  await expect(tabla.getByRole('columnheader')).toHaveCount(6);
+  await tabla.focus();
+  await page.keyboard.press('Tab');
+  await expect(ciclo).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(editar).toBeFocused();
+  expect(await tabla.evaluate((region) => region.scrollLeft)).toBe(0);
+  await page.keyboard.press('Enter');
+  const editor = page.getByRole('form', { name: 'Editar activo · TI-CMP-00042' });
+  await expect(editor.getByRole('region', { name: 'Identificación y ubicación' })).toBeVisible();
+  await expect(editor.getByRole('region', { name: /Compra y documentación/ })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
 test('B3 encargado completa ciclo operativo y conserva ubicacion hasta confirmar', async ({ page }) => {
   const contexto = await prepararCiclo(page, 'encargado');
   await page.getByRole('button', { name: 'Asignar', exact: true }).click();
   await expect(page.locator('#empleado-movimiento option')).toHaveCount(2);
+  await expect(page.locator('#empleado-movimiento')).toHaveAttribute('required', '');
+  await expect(page.getByLabel('Observación del movimiento')).toHaveAttribute('required', '');
   await page.locator('#empleado-movimiento').selectOption(idB3);
   await confirmarCiclo(page);
   await expect(page.getByRole('button', { name: 'Solicitar traslado', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Abrir mantenimiento', exact: true }).click();
   await page.getByLabel('Descripci\u00f3n del mantenimiento').fill('Revision');
   await page.getByLabel('Fecha de inicio (hora local)').fill('2026-11-22T08:00');
+  await expect(page.getByText('Indica al menos proveedor o técnico.', { exact: false })).toBeVisible();
+  await page.getByLabel('Observación del movimiento').fill('Revisión documentada');
+  const operacionesAntes = contexto.solicitudes.length;
+  await page.getByRole('button', { name: 'Confirmar operación', exact: true }).click();
+  await expect(page.getByRole('alert')).toHaveText('Indica proveedor o técnico.');
+  expect(contexto.solicitudes).toHaveLength(operacionesAntes);
   await page.getByLabel('T\u00e9cnico de mantenimiento').fill('Tecnico TI');
   await confirmarCiclo(page);
-  expect(contexto.solicitudes.at(-1).datos.fecha_inicio).toMatch(/Z$/);
+  expect(contexto.solicitudes.at(-1).datos.fecha_inicio).toBe(
+    await page.evaluate(() => new Date('2026-11-22T08:00').toISOString())
+  );
+  const fechaMovimiento = '2026-11-22T12:00:00Z';
+  const formatoEsperado = await page.evaluate((fecha) => new Date(fecha).toLocaleString('es-CO', {
+    day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short'
+  }), fechaMovimiento);
+  const fechaVisible = page.getByRole('region', { name: 'Historial del activo' }).locator('time').first();
+  await expect(fechaVisible).toHaveAttribute('datetime', fechaMovimiento);
+  await expect(fechaVisible).toHaveText(formatoEsperado);
   await expect(page.getByRole('button', { name: 'Devolver', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Cerrar mantenimiento', exact: true }).click();
   await page.getByLabel('Fecha de cierre (hora local)').fill('2026-11-22T09:00');
   await confirmarCiclo(page);
   expect(contexto.solicitudes.at(-1).ruta).toContain(`/mantenimientos/${referenciaB3}/cierre`);
+  expect(contexto.solicitudes.at(-1).datos.fecha_cierre).toBe(
+    await page.evaluate(() => new Date('2026-11-22T09:00').toISOString())
+  );
   await expect(page.getByText('Estado: asignado', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Devolver', exact: true }).click();
   await confirmarCiclo(page);
   await page.getByRole('button', { name: 'Solicitar traslado', exact: true }).click();
+  await expect(page.getByLabel('Ubicación de destino')).toHaveAttribute('required', '');
   await page.getByLabel('Ubicaci\u00f3n de destino').selectOption(destinoB3);
   await confirmarCiclo(page);
   await expect(page.getByText(/Ubicaci\u00f3n confirmada:.*Laboratorio/)).toBeVisible();
@@ -311,14 +421,15 @@ test('B3 encargado completa ciclo operativo y conserva ubicacion hasta confirmar
   await page.getByRole('checkbox').check();
   await page.getByRole('button', { name: 'Confirmar operaci\u00f3n', exact: true }).click();
   await expect(page.getByText('Estado: de baja', { exact: true })).toBeVisible();
-  await expect(page.locator('.ciclo > .acciones button')).toHaveCount(0);
+  expect(contexto.solicitudes.at(-1).datos.fecha_baja).toBe('2026-11-22');
+  await expect(page.getByRole('region', { name: 'Operaciones permitidas' })).toHaveCount(0);
 });
 
 for (const rol of ['admin', 'auditor']) {
   test(`B3 ${rol} lee historial sin controles de movimientos`, async ({ page }) => {
     await prepararCiclo(page, rol);
     await expect(page.getByText('Este activo no tiene movimientos registrados.')).toBeVisible();
-    await expect(page.locator('.ciclo > .acciones button')).toHaveCount(0);
+    await expect(page.getByRole('region', { name: 'Operaciones permitidas' })).toHaveCount(0);
     await expect(page.locator('form.editor')).toHaveCount(0);
   });
 }
@@ -373,7 +484,7 @@ test('B3 bloquea doble envio mientras espera confirmacion real', async ({ page }
 
 test('B3 distingue fallo de historial de una coleccion vacia', async ({ page }) => {
   await prepararCiclo(page, 'auditor');
-  await page.route('**/api/v1/activos/*/movimientos?*', (route) => route.fulfill({ status: 503, contentType: 'application/json', headers: { 'access-control-allow-origin': 'http://localhost:5173' }, body: JSON.stringify({ detail: 'Historial temporalmente inaccesible' }) }));
+  await page.route('**/api/v1/activos/*/movimientos?*', (route) => route.fulfill({ status: 503, contentType: 'application/json', headers: { 'access-control-allow-origin': origenApi }, body: JSON.stringify({ detail: 'Historial temporalmente inaccesible' }) }));
   await page.getByRole('button', { name: 'Actualizar ciclo de vida' }).click();
   await expect(page.getByRole('alert')).toContainText('Historial temporalmente inaccesible');
   await expect(page.getByText('Este activo no tiene movimientos registrados.')).toHaveCount(0);

@@ -8,13 +8,13 @@ async function iniciarSesion(page, correo) {
   await page.getByLabel('Correo electrónico', { exact: true }).fill(correo);
   await page.getByLabel('Contraseña', { exact: true }).fill(process.env.E2E_PASSWORD);
   await page.getByRole('button', { name: 'Iniciar sesión', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Tu espacio de inventario' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Panel', exact: true })).toBeVisible();
 }
 
 test.describe('Integración real de Fase 1', () => {
   test.skip(!realApi, 'Requiere E2E_REAL_API=1 y una contraseña de seed local.');
 
-  test('CSV, licencias y consultas de auditoría/reportes usan la API real', async ({ page }) => {
+  test('CSV, licencias y consultas de auditoría/reportes usan la API real', async ({ page, baseURL }) => {
     const identificador = randomUUID();
     const serial = `E2E-${identificador}`;
     const producto = `Suite E2E ${identificador}`;
@@ -69,7 +69,7 @@ test.describe('Integración real de Fase 1', () => {
     await page.getByLabel('Solo asignaciones activas (desmarca para ver historial)').uncheck();
     await expect(page.getByRole('row').filter({ hasText: 'Verificación E2E local' })).toBeVisible();
 
-    const auditorContext = await page.context().browser().newContext();
+    const auditorContext = await page.context().browser().newContext({ baseURL });
     try {
       const auditor = await auditorContext.newPage();
       await iniciarSesion(auditor, 'auditor@inventario.local');

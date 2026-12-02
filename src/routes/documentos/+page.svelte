@@ -1,6 +1,10 @@
 <script>
   import { getContext, onMount } from 'svelte';
   import { goto } from '$app/navigation';
+  import Catalogo from '#lib/components/Catalogo.svelte';
+  import Header from '#lib/components/Header.svelte';
+  import TablaCatalogo from '#lib/components/TablaCatalogo.svelte';
+  import Dialogo from '#lib/components/Dialogo.svelte';
   import {
     consultarConfiguracionDocumental,
     listarDocumentos,
@@ -11,6 +15,7 @@
 
   const sesion = getContext('sesion');
   const limite = 20;
+  const UMBRAL_CONFIANZA_OCR = 0.85;
   const tipos = [
     ['factura', 'Factura'],
     ['orden_compra', 'Orden de compra'],
@@ -24,6 +29,13 @@
     ['error', 'Error']
   ];
   const etiquetasEstado = Object.fromEntries(estados);
+  const etiquetasEstadoPropuesta = {
+    pendiente: 'Pendiente',
+    en_revision: 'En revisión',
+    aprobada: 'Aprobada',
+    rechazada: 'Rechazada',
+    duplicada: 'Duplicada'
+  };
   const etiquetasTipo = Object.fromEntries(tipos);
 
   let montada = false;
@@ -36,6 +48,11 @@
   let errorLista = '';
   let errorDetalle = '';
   let mensaje = '';
+  let detalleAbierto = false;
+  let disparadorDetalle;
+  let registroAbierto = false;
+  let disparadorRegistro;
+  let botonRegistro;
   let documentos = [];
   let detalle = null;
   let filtroEstado = '';
@@ -81,6 +98,7 @@
       offset = pagina.offset;
       if (detalle && !documentos.some((documento) => documento.id === detalle.id)) {
         detalle = null;
+        detalleAbierto = false;
       }
     } catch (error) {
       errorLista = describirError(error);
@@ -95,6 +113,7 @@
     filtrosAplicados = { estado: filtroEstado, tipo: filtroTipo };
     offset = 0;
     detalle = null;
+    detalleAbierto = false;
     await cargarLista();
   }
 
@@ -102,10 +121,13 @@
     mensaje = '';
     offset = Math.max(0, offset + paso * limite);
     detalle = null;
+    detalleAbierto = false;
     await cargarLista();
   }
 
-  async function abrirDetalle(id) {
+  async function abrirDetalle(evento, id) {
+    disparadorDetalle = evento?.currentTarget || evento;
+    detalleAbierto = true;
     cargandoDetalle = true;
     errorDetalle = '';
     mensaje = '';
@@ -116,6 +138,13 @@
     } finally {
       cargandoDetalle = false;
     }
+  }
+
+  function cerrarDetalle() {
+    if (reprocesando) return;
+    detalleAbierto = false;
+    detalle = null;
+    errorDetalle = '';
   }
 
   async function reprocesar() {
@@ -135,8 +164,8 @@
     }
   }
 
-  async function cargarConfiguracion(evento) {
-    if (!evento.currentTarget.open || configuracion || cargandoConfiguracion) return;
+  async function cargarConfiguracion() {
+    if (configuracion || cargandoConfiguracion) return;
     cargandoConfiguracion = true;
     errorRegistro = '';
     try {
@@ -147,6 +176,18 @@
     } finally {
       cargandoConfiguracion = false;
     }
+  }
+
+  async function abrirRegistro(evento) {
+    disparadorRegistro = evento.currentTarget;
+    errorRegistro = '';
+    registroAbierto = true;
+    await cargarConfiguracion();
+  }
+
+  function cerrarRegistro() {
+    if (registrando) return;
+    registroAbierto = false;
   }
 
   async function registrar() {
@@ -168,6 +209,7 @@
       detalle = null;
       await cargarLista();
       mensaje = registro.creado ? 'Referencia registrada y añadida a la cola.' : 'La referencia ya estaba registrada.';
+      registroAbierto = false;
     } catch (error) {
       errorRegistro = describirError(error);
     } finally {
@@ -192,65 +234,66 @@
   <meta name="description" content="Consulta referencias documentales y resultados de revisión OCR." />
 </svelte:head>
 
-<section class="pagina-catalogo documentos">
-  <div class="encabezado">
-    <div>
-      <p class="ceja">CAPTURA DOCUMENTAL · FASE 2</p>
-      <h1>Documentos</h1>
-      <p class="descripcion">Consulta referencias y resultados OCR. Los archivos permanecen en SharePoint; esta pantalla no recibe archivos.</p>
-    </div>
-    <div class="total" aria-label={`${total} documentos encontrados`}>
-      <strong>{total}</strong>
-      <span>referencias</span>
-    </div>
-  </div>
+<Catalogo>
+<div class="documentos">
+  <Header titulo="Documentos" subtitulo="Consulta referencias documentales y los datos extraídos por OCR. Abre el original desde su ficha cuando haya un enlace." />
 
   {#if $sesion.estado === 'cargando'}
-    <p class="estado-carga" role="status">Recuperando sesión…</p>
+    <p class="carga" role="status">Recuperando sesión…</p>
   {:else if $sesion.estado === 'error'}
     <p class="alerta error" role="alert">{$sesion.error}</p>
   {:else if $sesion.usuario && !permitido}
     <p class="alerta error" role="alert">403: La consulta de documentos requiere rol admin o encargado.</p>
   {:else if permitido}
     {#if esAdmin}
-      <details class="registro mb-5 rounded-md border bg-white" on:toggle={cargarConfiguracion}>
-        <summary class="cursor-pointer p-4 font-semibold">Fuentes y registro documental</summary>
-        <div class="px-4 pb-4">
-          {#if cargandoConfiguracion}<p role="status">Consultando configuración…</p>{/if}
-          {#if configuracion}
-            <p class="mb-4 text-sm">Microsoft Graph {configuracion.sharepoint ? 'configurado' : 'sin configurar'}. Azure OCR {configuracion.azure ? 'configurado' : 'sin configurar'}. PaddleOCR {configuracion.paddle ? 'habilitado' : 'deshabilitado'}.</p>
-            {#if !configuracion.azure && !configuracion.paddle}
-              <p class="mb-4 text-sm">Las referencias nuevas quedarán pendientes hasta habilitar un proveedor OCR.</p>
-            {/if}
-            {#if configuracion.sharepoint || configuracion.local}
-              <form class="grid items-end gap-3 lg:grid-cols-[1fr_2fr_1fr_auto]" on:submit|preventDefault={registrar}>
-                <div>
-                  <label for="fuente-registro">Fuente</label>
-                  <select id="fuente-registro" bind:value={fuenteRegistro} disabled={registrando}>
-                    {#if configuracion.sharepoint}<option value="sharepoint">SharePoint</option>{/if}
-                    {#if configuracion.local}<option value="local">Carpeta local</option>{/if}
-                  </select>
-                </div>
-                <div>
-                  <label for="clave-registro">{fuenteRegistro === 'local' ? 'Ruta relativa' : 'Identificador del archivo'}</label>
-                  <input id="clave-registro" bind:value={claveRegistro} required maxlength="1024" disabled={registrando} />
-                </div>
-                <div>
-                  <label for="tipo-registro">Tipo</label>
-                  <select id="tipo-registro" bind:value={tipoRegistro} disabled={registrando}>
-                    {#each tipos as [valor, etiqueta] (valor)}<option value={valor}>{etiqueta}</option>{/each}
-                  </select>
-                </div>
-                <button disabled={registrando || !claveRegistro.trim()}>{registrando ? 'Registrando…' : 'Registrar referencia'}</button>
-              </form>
-            {:else}
-              <p>Configura SharePoint o una carpeta local para registrar referencias.</p>
-            {/if}
+      <div class="cabecera-modulo">
+        <p class="nota-registro">Registra una referencia autorizada; el OCR procesa el original en su fuente.</p>
+        <button bind:this={botonRegistro} on:click={abrirRegistro}>Registrar referencia</button>
+      </div>
+      <Dialogo abierto={registroAbierto} titulo="Registrar referencia documental" descripcion="El documento original se conserva en la fuente configurada y entra a la cola de OCR." ocupado={registrando} cerrar={cerrarRegistro} devolverFoco={() => disparadorRegistro?.isConnected ? disparadorRegistro : botonRegistro}>
+        {#if cargandoConfiguracion}<p class="carga" role="status">Consultando configuración documental…</p>{/if}
+        {#if configuracion}
+          <div class="estado-proveedores" aria-label="Estado de los proveedores documentales">
+            <span>Microsoft Graph <strong>{configuracion.sharepoint ? 'Configurado' : 'Sin configurar'}</strong></span>
+            <span>Azure OCR <strong>{configuracion.azure ? 'Configurado' : 'Sin configurar'}</strong></span>
+            <span>PaddleOCR <strong>{configuracion.paddle ? 'Habilitado' : 'Deshabilitado'}</strong></span>
+          </div>
+          {#if !configuracion.azure && !configuracion.paddle}
+            <p class="nota-registro">Las referencias nuevas quedarán pendientes hasta habilitar un proveedor OCR.</p>
           {/if}
-          {#if errorRegistro}<p class="alerta error" role="alert">{errorRegistro}</p>{/if}
-        </div>
-      </details>
+          {#if configuracion.sharepoint || configuracion.local}
+            <form class="formulario-registro" on:submit|preventDefault={registrar}>
+              <div>
+                <label for="fuente-registro">Fuente</label>
+                <select id="fuente-registro" bind:value={fuenteRegistro} disabled={registrando}>
+                  {#if configuracion.sharepoint}<option value="sharepoint">SharePoint</option>{/if}
+                  {#if configuracion.local}<option value="local">Carpeta local</option>{/if}
+                </select>
+              </div>
+              <div>
+                <label for="clave-registro">{fuenteRegistro === 'local' ? 'Ruta relativa' : 'Identificador del archivo'}</label>
+                <input id="clave-registro" bind:value={claveRegistro} required maxlength="1024" disabled={registrando} />
+              </div>
+              <div>
+                <label for="tipo-registro">Tipo</label>
+                <select id="tipo-registro" bind:value={tipoRegistro} disabled={registrando}>
+                  {#each tipos as [valor, etiqueta] (valor)}<option value={valor}>{etiqueta}</option>{/each}
+                </select>
+              </div>
+              <button disabled={registrando || !claveRegistro.trim()}>{registrando ? 'Registrando…' : 'Registrar referencia'}</button>
+            </form>
+          {:else}
+            <p>No hay una fuente documental disponible para registrar referencias.</p>
+          {/if}
+        {/if}
+        {#if errorRegistro}<p class="alerta error" role="alert">{errorRegistro}</p>{/if}
+      </Dialogo>
     {/if}
+    <section class="listado" aria-labelledby="titulo-referencias">
+    <div class="cabecera-listado">
+      <h2 id="titulo-referencias">Referencias documentales</h2>
+      <span class="total">{total} {total === 1 ? 'referencia' : 'referencias'}</span>
+    </div>
     <form class="filtros" on:submit|preventDefault={filtrar}>
       <div class="campo">
         <label for="filtro-tipo">Tipo de documento</label>
@@ -269,60 +312,63 @@
       <button disabled={cargando}>{cargando ? 'Consultando…' : 'Aplicar filtros'}</button>
     </form>
 
-    {#if mensaje}<p class="alerta exito" role="status">{mensaje}</p>{/if}
+    {#if mensaje && !detalleAbierto}<p class="alerta exito" role="status">{mensaje}</p>{/if}
     {#if errorLista}
       <p class="alerta error" role="alert">{errorLista}</p>
       <button class="secundario" disabled={cargando} on:click={cargarLista}>Reintentar consulta</button>
     {:else if cargando}
-      <div class="cargando" role="status"><span class="indicador" aria-hidden="true"></span><span>Consultando referencias documentales</span></div>
+      <p class="carga" role="status">Consultando referencias documentales</p>
     {:else if !documentos.length}
       <div class="vacio">
-        <span class="vacio-icono" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none"><path d="M7 3.75h6.4L19 9.4v10.85H7a2 2 0 0 1-2-2v-12.5a2 2 0 0 1 2-2Z" stroke="currentColor" stroke-width="1.5"/><path d="M13 4v6h6M9 14h6M9 17h4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-        </span>
         <h2>No hay documentos para mostrar</h2>
-        <p>Las referencias aparecen aquí después de la sincronización documental. No subas copias; SharePoint es la fuente original.</p>
+        <p>Prueba con otros filtros. La consulta muestra las referencias documentales registradas.</p>
       </div>
     {:else}
-      <div class="tabla" role="region" aria-label="Documentos registrados">
-        <table>
-          <thead><tr><th>Documento</th><th>Tipo</th><th>Estado</th><th>Actualizado</th><th><span class="solo-lectores">Acciones</span></th></tr></thead>
+      <TablaCatalogo etiqueta="Documentos registrados" ayudaId="ayuda-tabla-documentos">
+          <colgroup><col class="columna-documento" /><col class="columna-accion" /><col class="columna-tipo" /><col class="columna-referencia" /><col class="columna-estado" /><col class="columna-vinculo" /><col class="columna-actualizado" /><col class="columna-fuente" /></colgroup>
+          <thead><tr><th scope="col">Documento · ID</th><th scope="col">Acción</th><th scope="col">Tipo</th><th scope="col">Referencia</th><th scope="col">Estado OCR</th><th scope="col">Propuesta asociada</th><th scope="col">Actualizado</th><th scope="col">Fuente</th></tr></thead>
           <tbody>
             {#each documentos as documento (documento.id)}
               <tr class:seleccionado={detalle?.id === documento.id}>
-                <td><strong>{documento.nombre}</strong><span class="subdato">{documento.fuente === 'sharepoint' ? 'SharePoint' : 'Fuente local'}</span></td>
+                <td><strong>{documento.nombre}</strong><span class="subdato identificador">{documento.id}</span>{#if documento.error}<span class="subdato error-inline">{documento.error}</span>{/if}</td>
+                <td><button class="secundario accion-fila" aria-label={`Ver detalle de ${documento.nombre}`} on:click={(evento) => abrirDetalle(evento, documento.id)}>Detalle</button></td>
                 <td>{etiquetasTipo[documento.tipo] || documento.tipo}</td>
-                <td><span class={`estado estado-${documento.estado}`}>{etiquetasEstado[documento.estado] || documento.estado}</span></td>
+                <td><span class="identificador">{documento.clave_fuente || 'Sin referencia'}</span></td>
+                <td><span class={`estado estado-${documento.estado}`} data-estado={documento.estado}>{etiquetasEstado[documento.estado] || documento.estado}</span></td>
+                <td>{#if documento.propuestas?.length}<span class="identificador">{documento.propuestas.map((propuesta) => propuesta.id).join(', ')}</span>{:else}<span class="sin-vinculo">Sin propuesta</span>{/if}</td>
                 <td>{fecha(documento.actualizado_en)}</td>
-                <td><button class="accion-fila" aria-label={`Ver detalle de ${documento.nombre}`} on:click={() => abrirDetalle(documento.id)}>Ver detalle</button></td>
+                <td>{documento.fuente === 'sharepoint' ? 'SharePoint' : 'Local'}</td>
               </tr>
             {/each}
           </tbody>
-        </table>
-      </div>
+      </TablaCatalogo>
       <div class="paginacion">
         <span>{offset + 1}–{Math.min(offset + documentos.length, total)} de {total}</span>
-        <div class="controles-pagina">
+        <div class="acciones">
           <button class="secundario" disabled={offset === 0 || cargando} on:click={() => paginar(-1)}>Anterior</button>
           <button class="secundario" disabled={offset + limite >= total || cargando} on:click={() => paginar(1)}>Siguiente</button>
         </div>
       </div>
     {/if}
+    </section>
 
-    {#if cargandoDetalle}<p class="estado-carga" role="status">Cargando detalle…</p>{/if}
-    {#if errorDetalle}<p class="alerta error" role="alert">{errorDetalle}</p>{/if}
-    {#if detalle}
-      <section class="detalle" aria-labelledby="titulo-detalle">
+    <Dialogo abierto={detalleAbierto} titulo={detalle?.nombre || 'Detalle del documento'} descripcion="Referencia, procesamiento OCR y propuestas asociadas." variante="lateral" ocupado={reprocesando} cerrar={cerrarDetalle} devolverFoco={() => disparadorDetalle?.isConnected ? disparadorDetalle : undefined}>
+      {#if mensaje && detalleAbierto}<p class="alerta exito" role="status">{mensaje}</p>{/if}
+      {#if cargandoDetalle}<p class="carga" role="status">Cargando detalle documental…</p>{/if}
+      {#if errorDetalle}<p class="alerta error" role="alert">{errorDetalle}</p><button class="secundario" disabled={cargandoDetalle} on:click={() => detalle && abrirDetalle(disparadorDetalle, detalle.id)}>Reintentar detalle</button>{/if}
+      {#if detalle}
+      <div class="detalle">
         <div class="detalle-cabecera">
-          <div><p class="ceja">FICHA DOCUMENTAL</p><h2 id="titulo-detalle">{detalle.nombre}</h2><p class="subdato">{detalle.id}</p></div>
+          <div><p class="identificador">{detalle.id}</p></div>
           {#if esAdmin && detalle.estado === 'error'}
             <button disabled={reprocesando} on:click={reprocesar}>{reprocesando ? 'Encolando…' : 'Reprocesar OCR'}</button>
           {/if}
         </div>
         <div class="metadatos">
           <div><span>Tipo</span><strong>{etiquetasTipo[detalle.tipo] || detalle.tipo}</strong></div>
-          <div><span>Estado</span><strong><span class={`estado estado-${detalle.estado}`}>{etiquetasEstado[detalle.estado] || detalle.estado}</span></strong></div>
+          <div><span>Estado OCR</span><strong><span class={`estado estado-${detalle.estado}`}>{etiquetasEstado[detalle.estado] || detalle.estado}</span></strong></div>
           <div><span>Origen</span><strong>{detalle.fuente === 'sharepoint' ? 'SharePoint' : 'Fuente local'}</strong></div>
+          <div><span>Referencia en origen</span><code>{detalle.clave_fuente || 'Sin referencia'}</code></div>
           <div><span>Tamaño</span><strong>{(detalle.tamanio_bytes / 1024).toFixed(1)} KB</strong></div>
           <div><span>Intentos OCR</span><strong>{detalle.intentos}</strong></div>
           <div><span>Páginas</span><strong>{detalle.paginas ?? 'Pendiente'}</strong></div>
@@ -341,86 +387,339 @@
             <div class="lista-propuestas">
               {#each detalle.propuestas as propuesta (propuesta.id)}
                 <article>
-                  <div class="propuesta-top"><span class={`estado estado-${propuesta.estado}`}>{propuesta.estado.replaceAll('_', ' ')}</span><span>{propuesta.id}</span></div>
-                  <dl>{#each Object.entries(propuesta.datos) as [campo, valor] (campo)}<div><dt>{campo.replaceAll('_', ' ')}</dt><dd>{mostrar(valor)}</dd></div>{/each}</dl>
-                  {#if Object.keys(propuesta.confianzas_campos || {}).length}<div class="confianzas"><h4>Confianza por campo</h4>{#each Object.entries(propuesta.confianzas_campos) as [campo, confianza] (campo)}<div><span>{campo.replaceAll('_', ' ')}</span><meter min="0" max="1" value={confianza} aria-label={`Confianza de ${campo}: ${(confianza * 100).toFixed(0)} por ciento`}></meter><strong>{(confianza * 100).toFixed(0)}%</strong></div>{/each}</div>{/if}
+                  <div class="propuesta-top">
+                    <div class="estado-propuesta-grupo">
+                      <span class="etiqueta-propuesta">Estado de propuesta</span>
+                      <span class="estado-propuesta" data-estado={propuesta.estado}>{etiquetasEstadoPropuesta[propuesta.estado] || propuesta.estado.replaceAll('_', ' ')}</span>
+                    </div>
+                    <span>{propuesta.id}</span>
+                  </div>
+                  <dl>{#each Object.entries(propuesta.datos) as [campo, valor] (campo)}
+                    {@const sinDato = valor === null || valor === undefined || valor === ''}
+                    <div><dt>{campo.replaceAll('_', ' ')}</dt><dd class:sin-dato={sinDato}>{mostrar(valor)}</dd></div>
+                  {/each}</dl>
+                  {#if propuesta.activo_creado_id || propuesta.activo_vinculado_id}
+                    <p class="activo-asociado">{propuesta.activo_creado_id ? 'Activo creado' : 'Activo vinculado'} <code>{propuesta.activo_creado_id || propuesta.activo_vinculado_id}</code></p>
+                  {/if}
+                  {#if Object.keys(propuesta.confianzas_campos || {}).length}
+                    <div class="confianzas">
+                      <h4>Confianza por campo</h4>
+                      {#each Object.entries(propuesta.confianzas_campos) as [campo, confianza] (campo)}
+                        <div class:confianza-baja={confianza < UMBRAL_CONFIANZA_OCR}>
+                          <span>{campo.replaceAll('_', ' ')}</span>
+                          <meter min="0" max="1" low={UMBRAL_CONFIANZA_OCR} high={UMBRAL_CONFIANZA_OCR} optimum={1} value={confianza} aria-label={`Confianza de ${campo}: ${(confianza * 100).toFixed(0)} por ciento`}></meter>
+                          <strong>{(confianza * 100).toFixed(0)}%</strong>
+                        </div>
+                      {/each}
+                    </div>
+                  {/if}
                   <a href="/propuestas">Abrir bandeja de revisión</a>
                 </article>
               {/each}
             </div>
           {:else}<p class="vacio-pequeno">Todavía no hay propuestas asociadas.</p>{/if}
         </section>
-      </section>
-    {/if}
+      </div>
+      {/if}
+    </Dialogo>
   {/if}
-</section>
+</div>
+</Catalogo>
 
 <style>
-  .documentos { --tinta: #183b3b; --verde: #145b52; --linea: #d6e2df; }
-  .registro { border-color: var(--linea); color: var(--tinta); }
-  .encabezado { display: flex; justify-content: space-between; align-items: end; gap: 24px; margin-bottom: 28px; }
-  .ceja { color: #47746b; font-size: 11px; font-weight: 750; letter-spacing: .13em; margin: 0 0 8px; }
-  .total { min-width: 112px; padding: 14px 18px; border: 1px solid var(--linea); border-top: 3px solid var(--verde); background: #fff; display: grid; gap: 2px; text-align: right; }
-  .total strong { color: var(--tinta); font: 650 26px/1.1 'Fira Sans', 'Segoe UI', sans-serif; }
-  .total span { color: #62766f; font-size: 12px; }
-  .filtros { display: flex; align-items: end; gap: 14px; flex-wrap: wrap; padding: 18px; background: #edf3f0; border: 1px solid var(--linea); margin-bottom: 20px; }
-  .campo { width: min(260px, 100%); flex: 1 1 220px; }
-  .filtros button { min-width: 144px; }
-  .alerta { padding: 14px 16px; border-radius: 5px; line-height: 1.55; margin: 16px 0; }
-  .error { color: #852d32; background: #fff0ef; border-left: 3px solid #b54c50; }
-  .exito { color: #145b52; background: #e8f3ed; border-left: 3px solid #378a69; }
-  .cargando { min-height: 180px; display: flex; gap: 12px; justify-content: center; align-items: center; color: #52666d; }
-  .indicador { width: 18px; height: 18px; border: 2px solid #bed1cb; border-top-color: var(--verde); border-radius: 50%; animation: giro .8s linear infinite; }
-  .vacio { min-height: 230px; display: grid; justify-items: center; align-content: center; padding: 32px 24px; text-align: center; background: white; border: 1px solid var(--linea); }
-  .vacio-icono { display: grid; place-items: center; width: 48px; height: 48px; color: var(--verde); background: #eaf2ee; border-radius: 50%; }
-  .vacio-icono svg { width: 24px; height: 24px; }
-  .vacio h2 { margin: 18px 0 6px; color: var(--tinta); font-size: 18px; }
-  .vacio p { max-width: 54ch; color: #52666d; font-size: 14px; line-height: 1.65; margin: 0; }
-  .tabla { border: 1px solid var(--linea); border-radius: 7px; overflow: auto; }
-  table { min-width: 700px; }
-  tbody tr { transition: background-color .18s ease; }
-  tbody tr:hover, tbody tr.seleccionado { background: #f0f6f3; }
-  td strong { display: block; color: #183b3b; }
-  .subdato { display: block; margin-top: 4px; color: #60756e; font-size: 12px; overflow-wrap: anywhere; }
-  .estado { display: inline-flex; align-items: center; min-height: 25px; padding: 4px 9px; border-radius: 999px; background: #e6f0ec; color: #245a47; font-size: 12px; font-weight: 700; text-transform: capitalize; white-space: nowrap; }
-  .estado-error { background: #fde9e8; color: #862e33; }
-  .estado-procesando { background: #fff3d7; color: #725311; }
-  .estado-procesado { background: #e1f1e8; color: #155b3d; }
-  .estado-pendiente { background: #edf0f2; color: #475a63; }
-  button.accion-fila { min-height: 38px !important; padding: 7px 11px !important; background: white !important; color: #145b52 !important; border-color: #9bb9b0 !important; white-space: nowrap; }
-  .paginacion { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin: 16px 0 28px; }
-  .controles-pagina { display: flex; gap: 8px; }
-  .detalle { margin-top: 34px; padding: 24px; background: #fff; border: 1px solid var(--linea); border-radius: 9px; box-shadow: 0 12px 32px #193c3510; }
-  .detalle-cabecera { display: flex; justify-content: space-between; align-items: start; gap: 20px; }
-  .detalle-cabecera h2 { overflow-wrap: anywhere; margin-bottom: 0; color: var(--tinta); }
-  .metadatos { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; overflow: hidden; margin: 24px 0; background: var(--linea); border: 1px solid var(--linea); }
-  .metadatos div { min-width: 0; display: grid; gap: 8px; padding: 14px; background: #f9fbfa; }
-  .metadatos div > span { color: #647970; font-size: 12px; }
-  .metadatos strong, .metadatos code { overflow-wrap: anywhere; font-size: 13px; color: #233c39; }
-  .metadatos code { font-family: 'Fira Code', Consolas, monospace; font-size: 11px; }
-  .enlace-fuente { display: inline-flex; gap: 8px; align-items: center; min-height: 44px; font-weight: 650; }
-  .bloque-detalle { margin-top: 28px; padding-top: 22px; border-top: 1px solid var(--linea); }
-  .bloque-detalle h3 { color: var(--tinta); font-size: 17px; margin: 0 0 14px; }
-  .bloque-detalle > p, .bloque-cabecera p { color: #60756e; font-size: 13px; line-height: 1.6; margin: 4px 0 0; }
-  dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; margin: 0; background: var(--linea); border: 1px solid var(--linea); }
-  dl div { min-width: 0; padding: 12px; background: #fbfcfc; }
-  dt { color: #60756e; font-size: 11px; text-transform: capitalize; }
-  dd { margin: 5px 0 0; color: #183b3b; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
-  .bloque-cabecera { display: flex; justify-content: space-between; align-items: start; gap: 20px; margin-bottom: 16px; }
-  .bloque-cabecera strong { color: var(--verde); font: 700 24px/1 'Fira Sans', 'Segoe UI', sans-serif; }
-  .lista-propuestas { display: grid; gap: 14px; }
-  .lista-propuestas article { padding: 16px; background: #f8faf9; border: 1px solid var(--linea); border-radius: 6px; }
-  .propuesta-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
-  .propuesta-top > span:last-child { color: #6a7b76; font: 11px 'Fira Code', Consolas, monospace; overflow-wrap: anywhere; }
-  .confianzas { max-width: 700px; margin: 18px 0; }
-  .confianzas h4 { margin: 0 0 10px; color: var(--tinta); font-size: 13px; }
-  .confianzas > div { display: grid; grid-template-columns: minmax(90px, 1fr) minmax(90px, 2fr) 42px; gap: 10px; align-items: center; margin: 8px 0; font-size: 12px; text-transform: capitalize; }
-  meter { width: 100%; height: 10px; accent-color: var(--verde); }
-  .lista-propuestas article > a { display: inline-flex; align-items: center; min-height: 44px; font-size: 13px; font-weight: 650; }
-  .vacio-pequeno { padding: 12px; color: #60756e; background: #f6f9f7; }
-  .solo-lectores { white-space: nowrap; }
-  @keyframes giro { to { transform: rotate(360deg); } }
-  @media (max-width: 760px) { .encabezado { align-items: start; } .metadatos { grid-template-columns: repeat(2, minmax(0, 1fr)); } dl { grid-template-columns: repeat(2, minmax(0, 1fr)); } .detalle { padding: 18px; } }
-  @media (max-width: 480px) { .encabezado { flex-direction: column; } .total { width: 100%; box-sizing: border-box; text-align: left; } .metadatos, dl { grid-template-columns: 1fr; } .detalle-cabecera { flex-direction: column; } }
-  @media (prefers-reduced-motion: reduce) { .indicador { animation: none; border-top-color: #bed1cb; } tbody tr { transition: none; } }
+  .documentos { min-width: 0; }
+  .registro {
+    margin-bottom: 16px;
+    border: 1px solid var(--color-borde);
+    border-radius: 10px;
+    background: var(--color-superficie);
+  }
+  .formulario-registro, .filtros {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+    align-items: end;
+    gap: 12px;
+  }
+  .formulario-registro { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr) auto; }
+  .filtros { margin-bottom: 16px; }
+  .filtros button, .formulario-registro button { justify-self: start; }
+  .cabecera-listado, .detalle-cabecera, .bloque-cabecera, .propuesta-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: start;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    margin-bottom: 14px;
+  }
+  .cabecera-listado h2 { margin: 0; font-size: 20px; font-weight: 700; overflow-wrap: anywhere; }
+  .total, .subdato, .identificador, .bloque-cabecera p, .vacio-pequeno {
+    color: var(--color-texto-secundario);
+    font-size: 14px;
+  }
+  .total { font-variant-numeric: tabular-nums; }
+  .alerta, .carga { margin-block: 12px; }
+  .vacio h2 { margin: 0 0 4px; color: var(--color-texto); font-size: 17px; font-weight: 700; }
+  .subdato { display: block; margin-top: 3px; overflow-wrap: anywhere; }
+  .identificador, code, .propuesta-top > span:last-child { font-family: ui-monospace, Consolas, monospace; font-size: 13px; overflow-wrap: anywhere; }
+  .columna-documento { width: 35%; }
+  .accion-fila { white-space: nowrap; }
+  tbody tr.seleccionado { background: var(--fondo-suave); }
+  .estado { white-space: nowrap; }
+  .estado.estado-error { background: #fff1f2; color: #8d2633; }
+  .estado.estado-procesando { background: #fbf0dc; color: #714119; }
+  .estado.estado-pendiente { background: #edf0f2; color: #475a63; }
+  .estado-propuesta-grupo { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+  .etiqueta-propuesta { color: var(--color-texto-secundario); font-size: 13px; font-weight: 600; }
+  .estado-propuesta {
+    display: inline-block;
+    padding: 3px 8px;
+    border: 1px solid #b9c8c2;
+    border-radius: 6px;
+    background: #edf0ee;
+    color: #3d524c;
+    font-size: 13px;
+    font-weight: 650;
+    white-space: nowrap;
+  }
+  .estado-propuesta[data-estado='en_revision'] { border-color: #b8cde7; background: #e7effa; color: #214d7d; }
+  .estado-propuesta[data-estado='aprobada'] { border-color: #a9d1c2; background: #e1eee8; color: var(--color-navegacion); }
+  .estado-propuesta[data-estado='duplicada'] { border-color: #e4c38e; background: #fbf0dc; color: #714119; }
+  .estado-propuesta[data-estado='rechazada'] { border-color: #eabac0; background: #fff1f2; color: #8d2633; }
+  .sin-dato { color: #714119; font-style: italic; }
+  .detalle-cabecera > div { min-width: 0; }
+  .metadatos, dl {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 1px;
+    overflow: hidden;
+    margin: 0;
+    border: 1px solid var(--color-borde);
+    border-radius: 8px;
+    background: var(--color-borde);
+  }
+  dl { grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); }
+  .metadatos div, dl div { min-width: 0; padding: 12px; background: var(--color-lienzo); }
+  .metadatos div > span, dt { display: block; color: var(--color-texto-secundario); font-size: 14px; }
+  .metadatos strong, dd { display: block; margin-top: 4px; font-size: 14px; overflow-wrap: anywhere; }
+  .metadatos code {
+    display: block;
+    margin-top: 4px;
+    padding: 0;
+    background: transparent;
+    white-space: normal;
+  }
+  .enlace-fuente, .lista-propuestas article > a {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 44px;
+    color: var(--color-primario);
+    font-weight: 650;
+    overflow-wrap: anywhere;
+  }
+  .bloque-detalle { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--color-borde); }
+  .bloque-detalle h3 { margin: 0 0 8px; font-size: 17px; font-weight: 700; }
+  .bloque-cabecera strong { color: var(--color-primario); font-size: 22px; font-variant-numeric: tabular-nums; }
+  .lista-propuestas { display: grid; gap: 12px; }
+  .lista-propuestas article { padding: 12px 14px; border: 1px solid var(--color-borde); border-radius: 8px; }
+  .confianzas { margin-top: 16px; }
+  .confianzas h4 { margin-bottom: 8px; font-size: 15px; font-weight: 700; }
+  .confianzas > div {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) 3rem;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 6px;
+    font-size: 14px;
+    overflow-wrap: anywhere;
+  }
+  meter {
+    width: 100%;
+    height: 10px;
+    border-radius: 999px;
+    overflow: hidden;
+    background: #e5ebe8;
+    accent-color: var(--color-primario);
+  }
+  meter::-webkit-meter-bar { background: #e5ebe8; border-radius: 999px; border: 0; }
+  meter::-webkit-meter-optimum-value { background: var(--color-primario); border-radius: 999px; }
+  meter::-webkit-meter-suboptimum-value,
+  meter::-webkit-meter-even-less-good-value { background: #b45309; border-radius: 999px; }
+  meter::-moz-meter-bar { background: var(--color-primario); }
+  .confianzas .confianza-baja strong { color: #8a3f0b; }
+  .confianzas .confianza-baja meter { accent-color: #b45309; }
+  .confianzas .confianza-baja meter::-webkit-meter-optimum-value,
+  .confianzas .confianza-baja meter::-webkit-meter-suboptimum-value,
+  .confianzas .confianza-baja meter::-webkit-meter-even-less-good-value { background: #b45309; }
+  .confianzas .confianza-baja meter::-moz-meter-bar { background: #b45309; }
+  @media (max-width: 960px) {
+    .formulario-registro, .metadatos { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 700px) {
+    .documentos :global(.tabla table) { table-layout: fixed; }
+    .columna-documento { width: 10rem; }
+    .columna-detalle { width: 8rem; }
+    .filtros { grid-template-columns: minmax(0, 1fr); }
+  }
+  @media (max-width: 480px) {
+    .formulario-registro, .metadatos, dl { grid-template-columns: minmax(0, 1fr); }
+  }
+  .cabecera-modulo {
+    display: flex;
+    justify-content: space-between;
+    align-items: end;
+    gap: 16px;
+    margin-bottom: 18px;
+  }
+  .cabecera-modulo :global(header) { margin: 0; }
+  .nota-registro {
+    margin: 0;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .estado-proveedores { display: grid; gap: 7px; margin-bottom: 14px; }
+  .estado-proveedores > span {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 7px 9px;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    color: var(--muted);
+    font-size: 11px;
+  }
+  .estado-proveedores strong { color: var(--ink); font-weight: 500; }
+  .documentos .listado { display: grid; gap: 12px; }
+  .cabecera-listado, .detalle-cabecera, .bloque-cabecera, .propuesta-top {
+    margin-bottom: 10px;
+  }
+  .cabecera-listado h2 {
+    color: var(--ink);
+    font: 600 15px/1.25 var(--display);
+  }
+  .total, .subdato, .identificador, .bloque-cabecera p, .vacio-pequeno {
+    color: var(--dim-text);
+    font-size: 11px;
+  }
+  .identificador, code, .propuesta-top > span:last-child {
+    font-family: var(--mono);
+    font-size: 10px;
+  }
+  .identificador { overflow-wrap: anywhere; }
+  .columna-documento { width: 10rem; }
+  .columna-accion { width: 6rem; }
+  .columna-tipo { width: 9rem; }
+  .columna-referencia { width: 14rem; }
+  .columna-vinculo { width: 10rem; }
+  .documentos :global(.tabla) { width: 100%; min-width: 0; --ancho-minimo-tabla: 70rem; }
+  .documentos :global(.tabla table) { table-layout: fixed; }
+  .documentos :global(.tabla td) { vertical-align: middle; }
+  .subdato { display: block; margin-top: 3px; overflow-wrap: anywhere; }
+  .error-inline { color: var(--bad); }
+  .sin-vinculo { color: var(--dim-text); font-size: 11px; }
+  .estado.estado-error, .estado[data-estado='error'] {
+    color: var(--bad);
+    background: color-mix(in srgb, var(--bad) 12%, var(--panel));
+  }
+  .estado.estado-procesando, .estado[data-estado='procesando'] {
+    color: var(--warn);
+    background: color-mix(in srgb, var(--warn) 12%, var(--panel));
+  }
+  .estado.estado-pendiente, .estado[data-estado='pendiente'] {
+    color: var(--info);
+    background: color-mix(in srgb, var(--info) 11%, var(--panel));
+  }
+  .estado.estado-procesado, .estado[data-estado='procesado'] {
+    color: var(--ok);
+    background: color-mix(in srgb, var(--ok) 11%, var(--panel));
+  }
+  .detalle { display: grid; gap: 14px; }
+  .metadatos, .documentos dl {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1px;
+    overflow: hidden;
+    margin: 0;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    background: var(--line);
+  }
+  .metadatos > div, .documentos dl > div {
+    min-width: 0;
+    padding: 8px;
+    background: var(--raised);
+  }
+  .metadatos div > span, .documentos dt {
+    display: block;
+    color: var(--dim-text);
+    font: 500 9px/1.3 var(--mono);
+    letter-spacing: .04em;
+    text-transform: uppercase;
+  }
+  .metadatos strong, .documentos dd {
+    display: block;
+    margin: 4px 0 0;
+    color: var(--ink);
+    font-size: 11px;
+    overflow-wrap: anywhere;
+  }
+  .metadatos code { display: block; margin-top: 4px; color: var(--muted); white-space: normal; }
+  .enlace-fuente, .lista-propuestas article > a {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 36px;
+    color: var(--accent-text);
+    font-size: 12px;
+    font-weight: 500;
+    text-underline-offset: 3px;
+    overflow-wrap: anywhere;
+  }
+  .bloque-detalle { margin: 0; padding-top: 13px; border-top: 1px solid var(--line); }
+  .bloque-detalle h3 { margin: 0 0 8px; color: var(--ink); font: 600 13px/1.3 var(--display); }
+  .bloque-cabecera strong { color: var(--accent-text); font: 500 11px var(--mono); }
+  .lista-propuestas { display: grid; gap: 8px; }
+  .lista-propuestas article { padding: 10px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); }
+  .lista-propuestas .propuesta-top { align-items: center; }
+  .estado-propuesta-grupo { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+  .etiqueta-propuesta { color: var(--dim-text); font: 500 9px var(--mono); text-transform: uppercase; }
+  .estado-propuesta {
+    display: inline-flex;
+    padding: 2px 6px;
+    border: 1px solid var(--line-2);
+    border-radius: 3px;
+    color: var(--muted);
+    background: var(--raised);
+    font-size: 10px;
+    white-space: nowrap;
+  }
+  .estado-propuesta[data-estado='en_revision'] { color: var(--info); border-color: color-mix(in srgb, var(--info) 45%, var(--line)); background: color-mix(in srgb, var(--info) 10%, var(--panel)); }
+  .estado-propuesta[data-estado='aprobada'] { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, var(--line)); background: color-mix(in srgb, var(--ok) 10%, var(--panel)); }
+  .estado-propuesta[data-estado='duplicada'] { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); background: color-mix(in srgb, var(--warn) 10%, var(--panel)); }
+  .estado-propuesta[data-estado='rechazada'] { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, var(--line)); background: color-mix(in srgb, var(--bad) 10%, var(--panel)); }
+  .sin-dato { color: var(--warn); font-style: italic; }
+  .activo-asociado { margin: 8px 0 0; color: var(--ok); font-size: 11px; }
+  .activo-asociado code { color: var(--ink); font: 400 10px var(--mono); }
+  .confianzas { margin-top: 10px; }
+  .confianzas h4 { margin: 0 0 6px; color: var(--muted); font: 500 10px var(--mono); text-transform: uppercase; }
+  .confianzas > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) 2.6rem; align-items: center; gap: 6px; margin-bottom: 5px; color: var(--muted); font-size: 10px; overflow-wrap: anywhere; }
+  .confianzas meter { width: 100%; height: 8px; accent-color: var(--ok); }
+  .confianzas meter::-webkit-meter-bar { border: 0; border-radius: 2px; background: var(--raised); }
+  .confianzas meter::-webkit-meter-optimum-value { border-radius: 2px; background: var(--ok); }
+  .confianzas meter::-webkit-meter-suboptimum-value, .confianzas meter::-webkit-meter-even-less-good-value { border-radius: 2px; background: var(--warn); }
+  .confianzas strong { color: var(--ink); font: 500 10px var(--mono); text-align: right; }
+  .confianzas .confianza-baja strong { color: var(--warn); }
+  :global(.dialogo-posicion.lateral .dialogo-superficie) { width: min(100%, 46rem); }
+  @media (max-width: 700px) {
+    .cabecera-modulo { align-items: start; flex-direction: column; }
+    .documentos :global(.tabla) { width: 100%; min-width: 0; --ancho-minimo-tabla: 70rem; }
+    .documentos :global(.tabla th:nth-child(3)), .documentos :global(.tabla td:nth-child(3)),
+    .documentos :global(.tabla th:nth-child(4)), .documentos :global(.tabla td:nth-child(4)),
+    .documentos :global(.tabla th:nth-child(6)), .documentos :global(.tabla td:nth-child(6)),
+    .documentos :global(.tabla th:nth-child(7)), .documentos :global(.tabla td:nth-child(7)),
+    .documentos :global(.tabla th:nth-child(8)), .documentos :global(.tabla td:nth-child(8)) { display: none; }
+  }
+  @media (max-width: 480px) {
+    .metadatos, .documentos dl { grid-template-columns: minmax(0, 1fr); }
+  }
 </style>

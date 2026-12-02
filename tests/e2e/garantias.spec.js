@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 
 const uuid = '11111111-1111-4111-8111-111111111111';
 
-test('registro de garantía queda asociado al activo y permite editarse', async ({ page }) => {
+test('registro de garantía queda asociado al activo y permite editarse', async ({ page, baseURL }) => {
   const llamadas = [];
   const garantia = {
     id: 'g1', activo_id: uuid, proveedor: 'Proveedor Equipo',
@@ -14,7 +14,7 @@ test('registro de garantía queda asociado al activo y permite editarse', async 
     const url = new URL(request.url());
     const responder = (body, status = 200) => route.fulfill({
       status, contentType: 'application/json',
-      headers: { 'access-control-allow-origin': 'http://localhost:5173', 'access-control-allow-credentials': 'true' },
+      headers: { 'access-control-allow-origin': new URL(baseURL).origin, 'access-control-allow-credentials': 'true' },
       body: JSON.stringify(body)
     });
     if (request.method() === 'OPTIONS') return responder({});
